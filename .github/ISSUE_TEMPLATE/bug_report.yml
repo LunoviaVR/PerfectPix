@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work the way it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PerfectPix version
+      description: It is under Settings > Updates.
+      placeholder: 0.4.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and monitors
+      placeholder: Windows 11 26H2, two monitors at 100% and 150%
+  - type: textarea
+    id: crash
+    attributes:
+      label: Crash details
+      description: If PerfectPix reported a problem, paste the end of %APPDATA%\PerfectPix\crash.txt. Remove folder names you would rather not share.
+      render: text

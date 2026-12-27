@@ -1,0 +1,4 @@
+# The C runtime goes into the program, so it runs on a PC that lacks it and loads nothing
+# from its own folder. Control flow guard stops calls to addresses that are no functions.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static", "-Ccontrol-flow-guard=yes"]

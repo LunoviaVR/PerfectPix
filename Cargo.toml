@@ -1,0 +1,20 @@
+[package]
+name = "perfectpix"
+version = "0.4.0"
+edition = "2024"
+description = "Screenshots, screen recordings and quick edits for Windows, without dependencies"
+repository = "https://github.com/LunoviaVR/PerfectPix"
+license-file = "LICENSE"
+build = "build.rs"
+publish = false
+
+# Deliberately empty: everything is in this repository or in Windows itself.
+[dependencies]
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

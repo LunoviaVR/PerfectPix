@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  release:
+    needs: tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Update Rust
+        run: rustup update stable --no-self-update
+      - name: Build
+        run: cargo build --release --locked
+      - name: Check the version and collect the files
+        shell: bash
+        run: |
+          set -e
+          mkdir out
+          cp target/release/perfectpix.exe out/PerfectPix.exe
+          # The program answers with 77 if it is the version it is asked about.
+          code=0
+          out/PerfectPix.exe --verify "$TAG" || code=$?
+          test "$code" = 77 || { echo "The program is not version $TAG"; exit 1; }
+          awk -v v="${TAG#v}" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > out/notes.md
+          grep -q '[^[:space:]]' out/notes.md || { echo "The changelog has no section for $TAG"; exit 1; }
+          printf '\n**To install:** download `PerfectPix.exe` below, put it in a folder where it can stay, and start it. Copies from version 0.4.0 on update themselves.\n' >> out/notes.md
+      - name: Publish
+        shell: bash
+        run: gh release create "$TAG" out/PerfectPix.exe --verify-tag --title "PerfectPix $TAG" --notes-file out/notes.md
