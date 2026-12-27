@@ -611,7 +611,7 @@ mod pixels {
             };
             let mut s = Stitcher::new(&frame(r), w as i32);
             for _ in 0..6 {
-                let expected = r.one_in(2).then(|| r.nasty() as i32 / 2);
+                let expected = if r.one_in(2) { Some(r.nasty() as i32 / 2) } else { None };
                 s.add(&frame(r), expected);
             }
             let b = s.finish();
