@@ -45,7 +45,7 @@ To run the attacks for longer, with new random input each time, set the seconds 
 $env:PERFECTPIX_ATTACK = 60; cargo test --release attack -- --nocapture
 ```
 
-A failure names its round. Set `PERFECTPIX_ROUND` to that number to repeat it.
+A failure names its round. Set `PERFECTPIX_ROUND` to that number to repeat it. The attacks also fail when a round takes too long; on a slow machine, setting `PERFECTPIX_PATIENCE` to 4 allows four times as long.
 
 An ordinary test also checks that text keeps a contrast of at least 4.5:1 on every surface, whatever is behind it.
 

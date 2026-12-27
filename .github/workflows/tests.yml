@@ -19,6 +19,8 @@ jobs:
         run: rustup update stable --no-self-update
       - name: Test
         run: cargo test
+        env:
+          PERFECTPIX_PATIENCE: 4 # these machines are several times slower than a PC
       - name: Lint
         if: ${{ !cancelled() }}
         run: cargo clippy --all-targets -- -D warnings

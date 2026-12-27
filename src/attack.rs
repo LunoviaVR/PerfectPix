@@ -112,7 +112,9 @@ pub fn attack(name: &str, rounds: u64, most: Duration, mut f: impl FnMut(&mut Rn
     }
     let list: String = found.iter().map(|(w, s)| format!("\n  round {s}: {w}")).collect();
     assert!(found.is_empty(), "{name}: {} different panics in {n} rounds{list}", found.len());
-    assert!(slowest.0 <= most, "{name}: round {} took {:?}", slowest.1, slowest.0);
+    // The limits are for an ordinary PC. A slow machine can ask for more patience.
+    let patience = std::env::var("PERFECTPIX_PATIENCE").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    assert!(slowest.0 <= most * patience, "{name}: round {} took {:?}", slowest.1, slowest.0);
 }
 
 impl Rng {
