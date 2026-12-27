@@ -9,8 +9,12 @@ use crate::capture;
 use crate::gfx::icons::Icon;
 use crate::gfx::{Bitmap, Canvas, Color, Rect};
 use crate::sys;
+use crate::ui::word;
 use crate::win32::*;
-use crate::window::{self, Button, Event, Handler, Mods, Options, Window};
+use crate::window::{self, Button, Event, Handler, Kept, Mods, Options, Window};
+
+/// How far a pin can fade.
+const LEAST_ALPHA: f32 = 0.2;
 
 struct Pin {
     image: Arc<Bitmap>,
@@ -33,6 +37,20 @@ pub fn open(image: Arc<Bitmap>, at: Option<(i32, i32)>) {
     let zoom = zoom.min(most_zoom(&image));
     let size = scaled(&image, zoom);
     let pos = at.unwrap_or((m.work.x + (m.work.w - size.0) / 2, m.work.y + (m.work.h - size.1) / 2));
+    if let Some(h) = create(Pin { image, zoom, alpha: 1.0, grip: None }, pos, size) {
+        window::show_front(h);
+    }
+}
+
+/// Opens a pin of another version of the program again, without showing it.
+pub fn restore(image: Arc<Bitmap>, r: Rect, words: &[(String, String)]) -> Option<HWND> {
+    let number = |name| word(words, name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite());
+    let zoom = number("zoom").unwrap_or(1.0).clamp(0.0, most_zoom(&image));
+    let alpha = number("alpha").unwrap_or(1.0).clamp(LEAST_ALPHA, 1.0);
+    create(Pin { image, zoom, alpha, grip: None }, (r.x, r.y), (r.w, r.h))
+}
+
+fn create(pin: Pin, pos: (i32, i32), size: (i32, i32)) -> Option<HWND> {
     let options = Options {
         title: "Pinned image",
         style: WS_POPUP,
@@ -42,15 +60,14 @@ pub fn open(image: Arc<Bitmap>, at: Option<(i32, i32)>) {
         exact: true,
         ..Options::default()
     };
-    let pin = Pin { image, zoom, alpha: 1.0, grip: None };
-    if let Some(h) = window::open(options, |w| {
+    let alpha = pin.alpha;
+    let h = window::open(options, |w| {
         w.set_cursor(IDC_SIZEALL);
         Box::new(pin)
-    }) {
-        set_alpha(h, 1.0);
-        sys::style_popup(h, crate::ui::theme::ACCENT);
-        window::show_front(h);
-    }
+    })?;
+    set_alpha(h, alpha);
+    sys::style_popup(h, crate::ui::theme::ACCENT);
+    Some(h)
 }
 
 /// Every pixel of the window takes memory, and Windows draws none larger than a certain size.
@@ -102,6 +119,11 @@ impl Pin {
 }
 
 impl Handler for Pin {
+    fn keep(&self) -> Option<Kept> {
+        let words = vec![("zoom", self.zoom.to_string()), ("alpha", self.alpha.to_string())];
+        Some(Kept { kind: "pin", words, image: Some(self.image.clone()) })
+    }
+
     fn event(&mut self, w: &Window, e: Event) {
         let mods = Mods::now();
         match e {
@@ -129,7 +151,7 @@ impl Handler for Pin {
                 }
             }
             Event::Wheel { notches, .. } if mods.ctrl => {
-                self.alpha = (self.alpha + notches * 0.08).clamp(0.2, 1.0);
+                self.alpha = (self.alpha + notches * 0.08).clamp(LEAST_ALPHA, 1.0);
                 set_alpha(w.hwnd, self.alpha);
             }
             Event::Wheel { x, y, notches } => self.zoom_at(w, x, y, notches),

@@ -128,10 +128,11 @@ impl Toast {
     }
 
     pub fn update_ready(v: Version) -> Toast {
-        Toast {
-            action: Some(("Restart now", Command::RestartNow)),
-            ..Toast::plain(&format!("PerfectPix {v} is ready"), "It starts by itself once every window is closed.")
-        }
+        Toast::plain(&format!("PerfectPix {v} is ready"), "It takes over once your picture or recording is closed.")
+    }
+
+    pub fn update_next_time(v: Version) -> Toast {
+        Toast::plain(&format!("PerfectPix {v} is installed"), "It could not take over, so it starts next time.")
     }
 
     pub fn update_stuck(v: Version, why: &str) -> Toast {

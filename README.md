@@ -168,7 +168,7 @@ PerfectPix.exe --data <folder>   use another settings folder (each folder runs i
 
 ## Updates
 
-PerfectPix looks at the [releases of this repository](https://github.com/LunoviaVR/PerfectPix/releases) a minute after it starts and every four hours after that. When there is a new version, it downloads it, checks that it runs, and puts it in place of the old one. It restarts by itself once none of its windows are open, so it never interrupts you.
+PerfectPix looks at the [releases of this repository](https://github.com/LunoviaVR/PerfectPix/releases) a minute after it starts and every four hours after that. When there is a new version, it downloads it, checks that it runs, and puts it in place of the old one. The new version then takes over while you look at it: the window and your pins stay where they are. It waits until no picture is being edited or recorded.
 
 To turn this off or to look right away, open **Settings > Updates**.
 

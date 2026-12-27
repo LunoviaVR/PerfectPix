@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 (2026-12-27)
+
+- **Updates without a restart.** A bar in the main window shows the download. Then the new version takes over the open window and the pins, in the same place and on the same page, with the text you had typed. It waits while a picture is being edited or recorded and while you are typing.
+- If a new version cannot take over, the running one carries on.
+
+The step from 0.4.0 to this version still restarts the program once.
+
 ## 0.4.0 (2026-12-27)
 
 The first public release.

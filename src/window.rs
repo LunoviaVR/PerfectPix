@@ -7,7 +7,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::Once;
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
 
 use crate::gfx::bitmap::par_chunks;
 use crate::gfx::{Bitmap, Rect};
@@ -112,6 +113,21 @@ pub const CAPTION: f32 = 40.0;
 
 pub trait Handler {
     fn event(&mut self, w: &Window, e: Event);
+
+    /// What a newer version of the program needs to show this window as it is, unless it
+    /// holds something that cannot move.
+    fn keep(&self) -> Option<Kept> {
+        None
+    }
+}
+
+/// The contents of a window, on their way to another version of the program.
+#[derive(Clone, Default)]
+pub struct Kept {
+    pub kind: &'static str,
+    /// Names with their values.
+    pub words: Vec<(&'static str, String)>,
+    pub image: Option<Arc<Bitmap>>,
 }
 
 pub struct Window {
@@ -152,7 +168,8 @@ struct Slot {
 /// does not cost the work in it.
 const MOST_FAULTS: u32 = 5;
 
-/// How to create a window. Sizes are in device-independent pixels unless `exact`.
+/// How to create a window. Sizes are in device-independent pixels and without the frame,
+/// unless `exact`.
 pub struct Options<'a> {
     pub title: &'a str,
     pub style: u32,
@@ -182,6 +199,8 @@ impl Default for Options<'_> {
 
 thread_local! {
     static LIVE: RefCell<Vec<(HWND, Kind)>> = const { RefCell::new(Vec::new()) };
+    static FROZEN: Cell<bool> = const { Cell::new(false) };
+    static LAST_KEY: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Whether one of our windows still exists. Handles can be reused after closing, so this
@@ -198,6 +217,30 @@ pub fn all() -> Vec<HWND> {
 /// The open windows with a title bar.
 pub fn framed() -> Vec<HWND> {
     LIVE.with_borrow(|l| l.iter().filter(|w| w.1 == Kind::Framed).map(|w| w.0).collect())
+}
+
+/// The contents of an open window, if they can move.
+pub fn keep(h: HWND) -> Option<Kept> {
+    if !is_open(h) {
+        return None;
+    }
+    let slot = unsafe { (GetWindowLongPtrW(h, GWLP_USERDATA) as *const Slot).as_ref() }?;
+    guarded(|| slot.handler.try_borrow().ok()?.as_ref()?.keep()).flatten()
+}
+
+/// Leaves every window as it looks now, whatever the mouse and keyboard do.
+pub fn freeze(on: bool) {
+    FROZEN.set(on);
+}
+
+/// Whether nobody is typing, holding a mouse button, or moving one of our windows.
+pub fn hands_off() -> bool {
+    const TYPING: Duration = Duration::from_millis(700);
+    const MOVING_OR_IN_A_MENU: u32 = 0x2 | 0x4 | 0x8 | 0x10;
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let busy = unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) } != 0 && info.flags & MOVING_OR_IN_A_MENU != 0;
+    let held = [1, 2, 4, 5, 6].into_iter().any(|button| unsafe { GetAsyncKeyState(button) } < 0);
+    !busy && !held && LAST_KEY.get().is_none_or(|t| t.elapsed() > TYPING)
 }
 
 pub fn class_name() -> Vec<u16> {
@@ -245,7 +288,9 @@ pub fn open(o: Options, make: impl FnOnce(&Window) -> Box<dyn Handler>) -> Optio
     };
     let (class, title) = (class_name(), wide(o.title));
     unsafe {
-        AdjustWindowRectExForDpi(&mut r, o.style, 0, o.ex_style, (scale * 96.0).round() as u32);
+        if !o.exact {
+            AdjustWindowRectExForDpi(&mut r, o.style, 0, o.ex_style, (scale * 96.0).round() as u32);
+        }
         let (mut style, mut ex_style, mut shadow) = (o.style, o.ex_style, 0);
         match o.kind {
             Kind::Plain => {}
@@ -287,7 +332,7 @@ pub fn open(o: Options, make: impl FnOnce(&Window) -> Box<dyn Handler>) -> Optio
             grab_keys: Cell::new(false),
             no_activate: o.ex_style & WS_EX_NOACTIVATE != 0,
             kind: o.kind,
-            frame: Cell::default(),
+            frame: Cell::new(Frame { maximized: IsZoomed(hwnd) != 0, ..Frame::default() }),
             ready: RefCell::default(),
             shadow: Cell::new(shadow),
             shade: RefCell::default(),
@@ -536,6 +581,9 @@ pub fn show_front(hwnd: HWND) {
 }
 
 fn dispatch(slot: &Rc<Slot>, e: Event) {
+    if FROZEN.get() && !matches!(e, Event::Resize | Event::Timer(_) | Event::Frame) {
+        return;
+    }
     slot.pending.borrow_mut().push_back(e);
     // A missing handler means it is running further up the stack and will drain the queue.
     let Some(mut handler) = slot.handler.borrow_mut().take() else { return };
@@ -612,6 +660,9 @@ unsafe fn pointed_at<T: Copy + Default>(l: LPARAM) -> Option<T> {
 unsafe fn handle(slot: &Rc<Slot>, h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let win = &slot.win;
     let (x, y) = point(l);
+    if matches!(m, WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR) {
+        LAST_KEY.set(Some(Instant::now()));
+    }
     let button = match m {
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK => Button::Left,
         WM_RBUTTONDOWN | WM_RBUTTONUP => Button::Right,
@@ -683,6 +734,7 @@ unsafe fn handle(slot: &Rc<Slot>, h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Opti
             let r = win.screen_rect();
             unsafe { win.system_menu(r.x + 8, r.y + 8) };
         }
+        WM_NCACTIVATE if FROZEN.get() => return Some(1),
         WM_NCACTIVATE if win.kind == Kind::Framed => {
             if win.set_frame(|f| f.active = w != 0) {
                 dispatch(slot, Event::Frame);

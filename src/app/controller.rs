@@ -16,7 +16,7 @@ const WM_TRAY: u32 = WM_APP + 2;
 const TIMER_SAVE: usize = 1;
 const TIMER_QUIT: usize = 2;
 const TIMER_UPDATE: usize = 3;
-const TIMER_RESTART: usize = 4;
+const TIMER_GO_ON: usize = 4;
 /// Delayed captures use this plus the action's number.
 const TIMER_CAPTURE: usize = 100;
 const COPYDATA_TAG: usize = 0x5050_4958;
@@ -36,23 +36,15 @@ fn class_name(dir: &Path) -> Vec<u16> {
 /// Becomes the running instance for `dir`, or hands `message` to the one there already is
 /// and returns false.
 pub fn claim(dir: &Path, message: &str) -> bool {
-    // Not to be asked anything: it started this newer version, and is about to end.
     if message == "updated" {
-        const WAIT: Duration = Duration::from_secs(20);
-        let start = Instant::now();
-        while !is_first(dir) {
-            if start.elapsed() > WAIT {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        return true;
-    }
-    if is_first(dir) {
-        return true;
+        reserve(dir);
+        return succeed(dir);
     }
     // The other one may still be starting up, or on its way out.
     for _ in 0..30 {
+        if is_first(dir) {
+            return true;
+        }
         match tell_running(dir, message) {
             Told::Yes => return false,
             Told::NoAnswer => {
@@ -69,15 +61,35 @@ pub fn claim(dir: &Path, message: &str) -> bool {
 
 /// Whether no other instance uses `dir`. From then on, this one does.
 fn is_first(dir: &Path) -> bool {
+    let (h, first) = reserve(dir);
+    if !first {
+        unsafe { CloseHandle(h) };
+    }
+    first
+}
+
+/// Keeps every other instance from using `dir` until this process ends, even if the one that
+/// uses it now ends before. Returns whether there is none.
+pub fn reserve(dir: &Path) -> (HANDLE, bool) {
     const ERROR_ALREADY_EXISTS: u32 = 183;
     unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, class_name(dir).as_ptr());
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            CloseHandle(h);
+        (h, GetLastError() != ERROR_ALREADY_EXISTS)
+    }
+}
+
+/// Waits until the version before, which started this one, has ended. Not to be asked
+/// anything, it is on its way out. Needs `reserve`.
+pub fn succeed(dir: &Path) -> bool {
+    const WAIT: Duration = Duration::from_secs(20);
+    let start = Instant::now();
+    while unsafe { FindWindowW(class_name(dir).as_ptr(), std::ptr::null()) } != 0 {
+        if start.elapsed() > WAIT {
             return false;
         }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    true // never closed: Windows drops it when the process ends
+    true
 }
 
 enum Told {
@@ -107,6 +119,7 @@ fn tell_running(dir: &Path, message: &str) -> Told {
         match sent {
             0 if FindWindowW(class_name(dir).as_ptr(), std::ptr::null()) != h => Told::Nobody,
             0 => Told::NoAnswer,
+            _ if answer == 0 => Told::Nobody,
             _ => Told::Yes,
         }
     }
@@ -162,9 +175,9 @@ pub fn run(dir: &Path) {
             return sys::alert(0, "PerfectPix could not start.");
         }
         CONTROLLER.store(h, Ordering::Release);
+        PostMessageW(h, WM_COMMANDS, 0, 0); // for what was posted before this window existed
         tray(NIM_ADD);
         register_hotkeys();
-        post(Command::ReportRefused);
         look_for_update(Duration::from_secs(60)); // not while Windows is still starting
 
         let mut m: MSG = std::mem::zeroed();
@@ -173,7 +186,9 @@ pub fn run(dir: &Path) {
             DispatchMessageW(&m);
         }
         tray(NIM_DELETE);
-        super::save_settings();
+        if !with(|a| a.moved) {
+            super::save_settings(); // or the new version has them by now
+        }
     }
 }
 
@@ -230,9 +245,9 @@ pub fn look_for_update(after: Duration) {
     unsafe { SetTimer(hwnd(), TIMER_UPDATE, after.as_millis() as u32, std::ptr::null()) };
 }
 
-/// Tries again shortly to start the new version.
-pub fn restart_later() {
-    unsafe { SetTimer(hwnd(), TIMER_RESTART, 15_000, std::ptr::null()) };
+/// Looks after this many milliseconds how the change to a new version is getting on.
+pub fn go_on_after(ms: u32) {
+    unsafe { SetTimer(hwnd(), TIMER_GO_ON, ms, std::ptr::null()) };
 }
 
 /// Looks again shortly whether it is possible to quit by then.
@@ -299,8 +314,8 @@ unsafe fn handle(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             } else if w == TIMER_UPDATE {
                 look_for_update(UPDATES);
                 post(Command::LookForUpdate { asked: false });
-            } else if w == TIMER_RESTART {
-                post(Command::RestartIfIdle);
+            } else if w == TIMER_GO_ON {
+                post(Command::GoOn);
             } else if let Some(&action) = Action::ALL.get(w.wrapping_sub(TIMER_CAPTURE)) {
                 post(Command::CaptureNow(action));
             }
@@ -308,6 +323,9 @@ unsafe fn handle(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         WM_COPYDATA => {
             // Windows makes sure that these pointers are good when another program sends them.
             let Some(d) = (unsafe { (l as *const COPYDATASTRUCT).as_ref() }) else { return 0 };
+            if with(|a| a.moved) {
+                return 0; // the new version is the one to ask
+            }
             if d.dwData == COPYDATA_TAG && d.cbData < 64 && !d.lpData.is_null() {
                 let bytes = unsafe { std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize) };
                 request(std::str::from_utf8(bytes).unwrap_or_default());

@@ -5,6 +5,7 @@ pub mod behind;
 pub mod edit;
 pub mod theme;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use crate::gfx::icons::{self, Icon};
 use crate::gfx::{Bitmap, Canvas, Color, Glass, Rect};
 use crate::text::{self, Face, Font};
 use crate::win32::*;
-use crate::window::{Button, Event, Frame, Handler, Knob, Mods, Window};
+use crate::window::{Button, Event, Frame, Handler, Kept, Knob, Mods, Window};
 use behind::Behind;
 use edit::TextEdit;
 pub use theme::Theme;
@@ -715,6 +716,25 @@ pub fn caret_at(f: Font, s: &str, x: i32) -> usize {
 
 pub trait View {
     fn frame(&mut self, ui: &mut Ui);
+
+    /// See `Handler::keep`.
+    fn keep(&self) -> Option<Kept> {
+        None
+    }
+}
+
+/// The value that belongs to a name, among those that `Handler::keep` gave.
+pub fn word<'a>(words: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    words.iter().find(|w| w.0 == name).map(|w| w.1.as_str())
+}
+
+thread_local! {
+    static SETTLED: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether the window drawn last looks the way it is going to stay for a while.
+pub fn settled() -> bool {
+    SETTLED.get()
 }
 
 /// Connects a view to a window.
@@ -732,6 +752,27 @@ const REDRAW_TIMER: usize = 0xF00D;
 impl<V: View> Host<V> {
     pub fn new(view: V, theme: fn() -> Theme) -> Host<V> {
         Host { view, theme, st: State::default(), input: Input::default(), behind: None }
+    }
+
+    /// Goes on where another version of the program was. The words can be anything.
+    pub fn restore(&mut self, words: &[(String, String)]) {
+        for (_, v) in words.iter().filter(|w| w.0 == "scroll") {
+            let Some((id, at)) = v.split_once(' ') else { continue };
+            if let (Ok(id), Some(at)) = (id.parse(), at.parse().ok().filter(|a: &f32| a.is_finite())) {
+                self.st.scroll.insert(id, at.max(0.0));
+            }
+        }
+        self.st.focus = word(words, "focus").and_then(|v| v.parse().ok());
+        let edit = word(words, "caret").and_then(|v| {
+            let mut n = v.split(' ').map(|n| n.parse::<usize>().ok());
+            Some((n.next()??, n.next()??))
+        });
+        if let (Some(id), Some((caret, anchor)), Some(text)) = (self.st.focus, edit, word(words, "text"))
+            && text.is_char_boundary(caret)
+            && text.is_char_boundary(anchor)
+        {
+            self.st.edit = Some((id, TextEdit { caret, anchor, ..TextEdit::new(text, false) }));
+        }
     }
 
     /// Folds an event into the pending input. Needs no window, so tests can drive views.
@@ -840,11 +881,23 @@ impl<V: View> Handler for Host<V> {
             }
         }
         w.invalidate_all();
-        if let Some(d) = [req.redraw_in, again_in].into_iter().flatten().min() {
+        let next = [req.redraw_in, again_in].into_iter().flatten().min();
+        SETTLED.set(next.is_none_or(|d| d > Duration::from_millis(100)));
+        if let Some(d) = next {
             w.set_timer(REDRAW_TIMER, d.as_millis().max(1) as u32);
         }
         if req.close || (closing && !req.keep_open) {
             w.close();
         }
+    }
+
+    fn keep(&self) -> Option<Kept> {
+        let mut k = self.view.keep()?;
+        k.words.extend(self.st.scroll.iter().map(|(id, at)| ("scroll", format!("{id} {at}"))));
+        k.words.extend(self.st.focus.map(|f| ("focus", f.to_string())));
+        if let Some((_, e)) = self.st.edit.as_ref().filter(|e| self.st.focus == Some(e.0)) {
+            k.words.extend([("caret", format!("{} {}", e.caret, e.anchor)), ("text", e.text.clone())]);
+        }
+        Some(k)
     }
 }

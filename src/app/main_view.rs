@@ -17,10 +17,10 @@ use crate::qr;
 use crate::settings::{ThemeChoice, Video};
 use crate::sys;
 use crate::text::{self, Face};
-use crate::ui::{Align, Look, Ui, View, id, id_n};
+use crate::ui::{Align, Look, Ui, View, id, id_n, word};
 use crate::update::Version;
 use crate::win32::*;
-use crate::window::CAPTION;
+use crate::window::{CAPTION, Kept};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -31,6 +31,15 @@ pub enum Page {
     /// The second half of Settings.
     Hotkeys,
 }
+
+/// What versions of the program call the pages among themselves.
+const NAMES: [(Page, &str); 5] = [
+    (Page::Capture, "capture"),
+    (Page::History, "history"),
+    (Page::Code, "code"),
+    (Page::Settings, "settings"),
+    (Page::Hotkeys, "hotkeys"),
+];
 
 const PAGES: [(Page, Icon, &str); 4] = [
     (Page::Capture, Icon::Camera, "Capture"),
@@ -73,6 +82,15 @@ impl MainView {
             code_text: String::new(),
             code: None,
         }
+    }
+
+    /// Goes on where another version of the program was.
+    pub fn restored(words: &[(String, String)]) -> MainView {
+        let name = word(words, "page");
+        let page = NAMES.iter().find(|n| Some(n.1) == name).map_or(Page::Capture, |n| n.0);
+        let mut view = MainView::new(page);
+        view.code_text = word(words, "code").unwrap_or_default().into();
+        view
     }
 
     fn switch(&mut self, ui: &mut Ui, page: Page) {
@@ -139,6 +157,7 @@ impl MainView {
             let f = if on { ui.strong() } else { ui.body() };
             ui.label(name, row, f, t.text, Align::Left);
         }
+        update_progress(ui, r);
     }
 
     // ---- Capture ----
@@ -609,20 +628,19 @@ impl MainView {
             let detail = match &update {
                 Update::Unknown => "Not checked since the start".into(),
                 Update::Checking => "Looking for a new version…".into(),
-                Update::Loading(v) => format!("Downloading version {v}…"),
+                Update::Loading(v, _) => format!("Downloading version {v}…"),
                 Update::Current => "This is the newest version".into(),
-                Update::Ready(v) => format!("Version {v} is installed and starts next time"),
+                Update::Ready(v) if super::handover::under_way() => format!("Changing to version {v}…"),
+                Update::Ready(v) => format!("Version {v} takes over once nothing is being edited or recorded"),
+                Update::NextTime(v) => format!("Version {v} is installed and starts next time"),
                 Update::Failed(e) => e.clone(),
             };
-            if !matches!(update, Update::Checking | Update::Loading(_)) {
-                let (name, command) = match update {
-                    Update::Ready(_) => ("Restart now", Command::RestartNow),
-                    _ => ("Check now", Command::LookForUpdate { asked: true }),
-                };
+            if matches!(update, Update::Unknown | Update::Current | Update::Failed(_)) {
+                let name = "Check now";
                 let b = centered(row.take_right(ui.button_width(false, name)), control);
                 row.take_right(ui.px(12.0));
                 if ui.button(id("update"), b, None, name, Look::Normal) {
-                    post(command);
+                    post(Command::LookForUpdate { asked: true });
                 }
             }
             let color = if matches!(update, Update::Failed(_)) { t.danger } else { t.dim };
@@ -651,6 +669,29 @@ impl MainView {
             ui.row_text(row, "Quit PerfectPix", "Closing this window keeps hotkeys working");
             r.y - top + ui.px(28.0)
         });
+    }
+}
+
+/// How far an update is, at the bottom of the sidebar.
+fn update_progress(ui: &mut Ui, mut r: Rect) {
+    // What is left after the download takes a moment too.
+    let (v, part) = match super::update() {
+        Update::Loading(v, part) => (v, part as f32 * 0.009),
+        Update::Ready(v) if super::handover::under_way() => (v, 1.0),
+        _ => return,
+    };
+    let t = ui.th;
+    r = r.inset(ui.px(8.0));
+    let track = r.take_bottom(ui.px(6.0));
+    r.take_bottom(ui.px(8.0));
+    let (small, line) = (ui.small(), r.take_bottom(ui.px(18.0)));
+    ui.label(&format!("Updating to {v}"), line, small, t.dim, Align::Left);
+    let radius = track.h as f32 / 2.0;
+    ui.cv.squircle(track, radius, t.held);
+    let done = ui.glide(id("update-progress"), part);
+    let w = (track.w as f32 * done) as i32;
+    if w > 0 {
+        ui.cv.squircle(Rect::new(track.x, track.y, w.max(track.h), track.h), radius, t.accent);
     }
 }
 
@@ -876,6 +917,13 @@ impl Drop for MainView {
 }
 
 impl View for MainView {
+    fn keep(&self) -> Option<Kept> {
+        let page = NAMES.iter().find(|n| n.0 == self.page)?.1;
+        let words = vec![("page", page.into()), ("code", self.code_text.clone())];
+        // The next key press belongs to a hotkey that is being set.
+        self.recording.is_none().then_some(Kept { kind: "main", words, image: None })
+    }
+
     fn frame(&mut self, ui: &mut Ui) {
         if let Some(p) = WANTED.take() {
             self.switch(ui, p);
@@ -902,7 +950,7 @@ mod tests {
     use super::*;
     use crate::gfx::Bitmap;
     use crate::ui::{Host, theme};
-    use crate::window::{Button, Event, Mods};
+    use crate::window::{Button, Event, Handler, Mods};
 
     const NONE: Mods = Mods { ctrl: false, shift: false, alt: false, win: false };
 
@@ -925,6 +973,54 @@ mod tests {
             self.send(Event::Down { button, x, y, double: false }, NONE);
             self.send(Event::Up { button, x, y }, NONE);
         }
+    }
+
+    /// What the words of `keep` turn into after they were sent.
+    fn sent(b: &Bench) -> Vec<(String, String)> {
+        let k = Handler::keep(&b.0).unwrap();
+        assert_eq!(k.kind, "main");
+        k.words.into_iter().map(|(n, v)| (n.into(), v)).collect()
+    }
+
+    #[test]
+    fn a_window_that_moves_to_another_version_looks_the_same() {
+        let wheel = |b: &mut Bench, notches| {
+            b.send(Event::Wheel { x: 600, y: 400, notches }, NONE);
+            b.send(Event::Leave, NONE);
+        };
+        for (page, notches) in NAMES.iter().flat_map(|n| [(n.0, 0.0), (n.0, -1.5), (n.0, -50.0)]) {
+            let mut old = Bench::new(page);
+            wheel(&mut old, notches);
+            if page == Page::Code {
+                old.click(400, 158);
+                "https://example.com/ä".chars().for_each(|c| old.send(Event::Char(c), NONE));
+                old.send(Event::Key { vk: VK_LEFT }, Mods { shift: true, ..NONE });
+                old.send(Event::Key { vk: VK_LEFT }, Mods { shift: true, ..NONE });
+                old.send(Event::Leave, NONE);
+                assert_eq!(old.0.view.code_text, "https://example.com/ä");
+            }
+            let words = sent(&old);
+            let mut new = Bench::new(Page::Capture);
+            new.0 = Host::new(MainView::restored(&words), || theme::DARK);
+            new.0.restore(&words);
+            new.send(Event::Resize, NONE);
+            old.send(Event::Resize, NONE);
+            assert_eq!(new.0.view.page, page);
+            assert!(new.1.px == old.1.px, "{page:?} after {notches}");
+            if page == Page::Code {
+                // Typing goes on where it was, and replaces what was selected.
+                new.send(Event::Char('!'), NONE);
+                assert_eq!(new.0.view.code_text, "https://example.com!");
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_that_waits_for_a_hotkey_stays() {
+        let mut b = Bench::new(Page::Hotkeys);
+        assert!(Handler::keep(&b.0).is_some());
+        b.0.view.recording = Some(Action::Region);
+        assert!(Handler::keep(&b.0).is_none());
     }
 
     #[test]

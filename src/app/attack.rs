@@ -135,6 +135,39 @@ fn attack_main_window() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// What another version of the program sends about its windows, or something that is not one.
+#[test]
+fn attack_handover() {
+    const NAMES: [&str; 12] =
+        ["window", "rect", "shown", "front", "page", "code", "scroll", "focus", "caret", "text", "zoom", "image"];
+    const VALUES: [&str; 12] = [
+        "main 1", "pin 2", "0 0 900 600", "maximized", "code", "history", "3 NaN", "7 1e30", "2 9", "aé\u{1F600}b", "2 2", "",
+    ];
+    let dir = setup("handover");
+    attack("handover", 300, LIMIT, |r| {
+        let mut text = "PerfectPix 1\nwindow main 5\nrect 1 2 900 600\n".to_owned();
+        for _ in 0..r.below(20) {
+            let value = if r.one_in(3) { format!("{} {}", r.nasty(), r.nasty()) } else { r.pick(&VALUES).into() };
+            text.push_str(&format!("{} {value}\n", r.pick(&NAMES)));
+        }
+        let mut d = text.into_bytes();
+        if r.one_in(3) {
+            r.damage(&mut d);
+        }
+        let n = if r.one_in(9) { r.next() } else { d.len() as u32 };
+        let mut all = n.to_le_bytes().to_vec();
+        all.extend(d);
+        let more = r.below(200);
+        all.extend(r.bytes(more));
+        for words in super::handover::receive(&mut &all[..]).into_iter().flatten().map(|m| m.words()) {
+            let mut host = Host::new(MainView::restored(&words), || theme::DARK);
+            host.restore(&words);
+            storm(r, &mut host, 2, |_| {});
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn attack_editor() {
     let dir = setup("editor");

@@ -66,7 +66,8 @@ If something goes wrong inside the program, the details go to `crash.txt` in the
 - Only `https` addresses on `github.com` and `githubusercontent.com` are followed.
 - The download must arrive whole, be a 64-bit Windows program, and start with `--verify <version>`, to which it answers whether it is that version.
 - Windows lets a running program be renamed but not replaced. The old file becomes `PerfectPix.replaced.exe`, the new one takes its name, and the next start removes the old one. If any step fails, the old program stays.
-- The new program starts with `--updated` and waits until the old one has ended.
+- The new program starts with `--take-over`, out of sight. It receives the open windows from the old one, draws them, and appears in their place before the old one ends. If it fails or takes too long, the old one carries on. `src/app/handover.rs` describes what the two say to each other. Every later version has to understand it, because the old version is the one that starts it.
+- Version 0.4.0 starts the new program with `--updated` instead, which waits until the old one has ended.
 
 ## Releasing
 

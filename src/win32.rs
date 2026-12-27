@@ -145,6 +145,31 @@ pub struct MINMAXINFO {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct WINDOWPLACEMENT {
+    pub length: u32,
+    pub flags: u32,
+    pub showCmd: u32,
+    pub ptMinPosition: POINT,
+    pub ptMaxPosition: POINT,
+    pub rcNormalPosition: RECT,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct GUITHREADINFO {
+    pub cbSize: u32,
+    pub flags: u32,
+    pub hwndActive: HWND,
+    pub hwndFocus: HWND,
+    pub hwndCapture: HWND,
+    pub hwndMenuOwner: HWND,
+    pub hwndMoveSize: HWND,
+    pub hwndCaret: HWND,
+    pub rcCaret: RECT,
+}
+
+#[repr(C)]
 pub struct SYSTEMTIME {
     pub wYear: u16,
     pub wMonth: u16,
@@ -215,6 +240,8 @@ const _: () = {
     assert!(size_of::<NOTIFYICONDATAW>() == 976);
     assert!(size_of::<SHFILEOPSTRUCTW>() == 56);
     assert!(size_of::<MSG>() == 48);
+    assert!(size_of::<WINDOWPLACEMENT>() == 44);
+    assert!(size_of::<GUITHREADINFO>() == 72);
     assert!(size_of::<INPUT>() == 40);
 };
 
@@ -240,13 +267,14 @@ constants! {
         WM_HOTKEY = 0x0312, WM_APP = 0x8000,
         CS_DBLCLKS = 8,
         WS_POPUP = 0x8000_0000, WS_OVERLAPPEDWINDOW = 0x00CF_0000, WS_SYSMENU = 0x0008_0000,
+        WS_MINIMIZE = 0x2000_0000, WS_MAXIMIZE = 0x0100_0000,
         WS_EX_TOPMOST = 0x8, WS_EX_TOOLWINDOW = 0x80, WS_EX_LAYERED = 0x8_0000,
         WS_EX_NOACTIVATE = 0x0800_0000, WS_EX_TRANSPARENT = 0x20,
         LWA_COLORKEY = 1, MOUSEEVENTF_WHEEL = 0x800,
         ES_CONTINUOUS = 0x8000_0000, ES_DISPLAY_REQUIRED = 2,
-        SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10,
+        SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40,
         SRCCOPY = 0x00CC_0020, CAPTUREBLT = 0x4000_0000,
-        DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14, DWMWA_USE_IMMERSIVE_DARK_MODE = 20,
+        DWMWA_TRANSITIONS_FORCEDISABLED = 3, DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAK = 13, DWMWA_CLOAKED = 14, DWMWA_USE_IMMERSIVE_DARK_MODE = 20,
         DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWA_BORDER_COLOR = 34, DWMWA_CAPTION_COLOR = 35,
         DWMWA_SYSTEMBACKDROP_TYPE = 38,
         WDA_EXCLUDEFROMCAPTURE = 0x11,
@@ -285,6 +313,7 @@ unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> HANDLE;
     pub fn GetLastError() -> u32;
     pub fn GetCurrentThread() -> HANDLE;
+    pub fn GetCurrentThreadId() -> u32;
     pub fn SetThreadPriority(thread: HANDLE, priority: i32) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
     pub fn ReadProcessMemory(process: HANDLE, at: *const c_void, to: *mut c_void, n: usize, read: *mut usize) -> BOOL;
@@ -319,6 +348,10 @@ unsafe extern "system" {
     pub fn ShowWindow(h: HWND, cmd: i32) -> BOOL;
     pub fn SetWindowPos(h: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> BOOL;
     pub fn GetMessageW(m: *mut MSG, h: HWND, min: u32, max: u32) -> BOOL;
+    pub fn PeekMessageW(m: *mut MSG, h: HWND, min: u32, max: u32, remove: u32) -> BOOL;
+    pub fn GetGUIThreadInfo(thread: u32, info: *mut GUITHREADINFO) -> BOOL;
+    pub fn GetWindowPlacement(h: HWND, p: *mut WINDOWPLACEMENT) -> BOOL;
+    pub fn GetAsyncKeyState(vk: i32) -> i16;
     pub fn TranslateMessage(m: *const MSG) -> BOOL;
     pub fn DispatchMessageW(m: *const MSG) -> LRESULT;
     pub fn PostMessageW(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> BOOL;
@@ -456,6 +489,7 @@ unsafe extern "system" {
 
 #[link(name = "dwmapi")]
 unsafe extern "system" {
+    pub fn DwmFlush() -> HRESULT;
     pub fn DwmExtendFrameIntoClientArea(h: HWND, margins: *const [i32; 4]) -> HRESULT;
     pub fn DwmSetWindowAttribute(h: HWND, a: u32, v: *const c_void, n: u32) -> HRESULT;
     pub fn DwmGetWindowAttribute(h: HWND, a: u32, v: *mut c_void, n: u32) -> HRESULT;

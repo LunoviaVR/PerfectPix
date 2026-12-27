@@ -6,6 +6,7 @@
 pub mod controller;
 pub mod editor;
 pub mod effects;
+pub mod handover;
 pub mod job;
 pub mod main_view;
 pub mod marks;
@@ -102,12 +103,13 @@ pub enum Command {
     SetAutostart(bool),
     /// Look for a new version, and say how it went if somebody `asked`.
     LookForUpdate { asked: bool },
-    /// A new version is being downloaded.
-    UpdateLoading(Version),
+    /// A new version is being downloaded, and this much of a hundred is there.
+    UpdateLoading(Version, u8),
     UpdateDone { asked: bool, result: Result<Found, String> },
-    /// Start the new version if nobody would notice.
-    RestartIfIdle,
-    RestartNow,
+    /// Let the new version take over as soon as it can.
+    GoOn,
+    /// The new version, which is process `id`, said something or ended.
+    Heard { id: u64, said: Option<String> },
     /// This is the new version, started by the one before.
     Updated,
     CloseWindow(HWND),
@@ -232,8 +234,12 @@ struct App {
     update: Update,
     /// The newer version that could not be installed, once that was said.
     told: Option<Version>,
-    /// Start the new version after quitting.
-    restart: bool,
+    /// The new version, while it gets ready to take over.
+    next: Option<handover::Successor>,
+    /// What was asked for while it did.
+    late: Vec<String>,
+    /// It has taken over.
+    moved: bool,
 }
 
 /// How far looking for a new version got.
@@ -242,10 +248,13 @@ pub enum Update {
     #[default]
     Unknown,
     Checking,
-    Loading(Version),
+    /// How much of a hundred is there.
+    Loading(Version, u8),
     Current,
-    /// It is in place, and runs from the next start on.
+    /// It is in place, and takes over at the next good moment.
     Ready(Version),
+    /// It is in place, but could not take over.
+    NextTime(Version),
     Failed(String),
 }
 
@@ -410,6 +419,7 @@ fn refresh_main() {
 }
 
 fn run(c: Command) {
+    let Some(c) = handover::hold(c) else { return };
     match c {
         Command::Act { action, from_ui } => act(action, from_ui),
         Command::CaptureNow(action) => capture_now(action),
@@ -514,13 +524,13 @@ fn run(c: Command) {
             refresh_main();
         }
         Command::LookForUpdate { asked } => look_for_update(asked),
-        Command::UpdateLoading(v) => {
-            with(|a| a.update = Update::Loading(v));
+        Command::UpdateLoading(v, part) => {
+            with(|a| a.update = Update::Loading(v, part));
             refresh_main();
         }
         Command::UpdateDone { asked, result } => update_done(asked, result),
-        Command::RestartIfIdle => restart_if_idle(),
-        Command::RestartNow => restart_now(),
+        Command::GoOn => handover::go_on(),
+        Command::Heard { id, said } => handover::heard(id, said.as_deref()),
         Command::Updated => {
             if settings().notify {
                 show_toast(Toast::updated(Version::current()));
@@ -554,7 +564,7 @@ fn quit_when_done() {
 
 fn look_for_update(asked: bool) {
     let wanted = asked || settings().auto_update;
-    let busy = with(|a| matches!(a.update, Update::Checking | Update::Loading(_) | Update::Ready(_)));
+    let busy = with(|a| matches!(a.update, Update::Checking | Update::Loading(..) | Update::Ready(_) | Update::NextTime(_)));
     let Ok(exe) = std::env::current_exe() else { return };
     if !wanted || busy {
         return;
@@ -562,7 +572,7 @@ fn look_for_update(asked: bool) {
     with(|a| a.update = Update::Checking);
     refresh_main();
     job::background(move || {
-        let found = sys::guarded(|| update::run(&exe, |v| post(Command::UpdateLoading(v)), Unfinished::new));
+        let found = sys::guarded(|| update::run(&exe, |v, part| post(Command::UpdateLoading(v, part)), Unfinished::new));
         post(Command::UpdateDone { asked, result: found.unwrap_or_else(|| Err(STOPPED.into())) });
     });
 }
@@ -579,14 +589,12 @@ fn update_done(asked: bool, result: Result<Found, String>) {
     match result {
         Ok(Found::Current) => {}
         Ok(Found::Installed(v)) => {
-            if is_idle() {
-                restart_now();
-            } else {
-                controller::restart_later();
-                if say {
-                    show_toast(Toast::update_ready(v));
-                }
+            // Only this can hold it up for long.
+            let editing = window::framed().len() > window::is_open(with(|a| a.main)) as usize;
+            if say && (editing || job::active().is_some()) {
+                show_toast(Toast::update_ready(v));
             }
+            handover::go_on();
         }
         // Once is enough, unless somebody asks.
         Ok(Found::Stuck(v, e)) => {
@@ -596,43 +604,6 @@ fn update_done(asked: bool, result: Result<Found, String>) {
         }
         // The settings show it to whoever asked. The network may be back soon.
         Err(_) => controller::look_for_update(Duration::from_secs(30 * 60)),
-    }
-}
-
-/// Whether there is nothing but the icon in the notification area.
-fn is_idle() -> bool {
-    let free = with(|a| a.quitting.is_none() && a.opening == 0 && !a.restore_main);
-    free && window::all().is_empty() && job::active().is_none() && Unfinished::count() == 0
-}
-
-fn restart_if_idle() {
-    if is_idle() {
-        restart_now();
-    } else {
-        controller::restart_later();
-    }
-}
-
-fn restart_now() {
-    // Pictures in an editor or pinned to the screen would be gone, and so would a recording.
-    let (main, toast) = with(|a| (a.main, a.toast));
-    let others = window::all().into_iter().any(|h| h != main && h != toast);
-    if others || job::active().is_some() {
-        controller::restart_later();
-        return show_toast(Toast::plain("Something is still open", "PerfectPix restarts by itself once it is closed."));
-    }
-    with(|a| a.restart = true);
-    post(Command::Quit);
-}
-
-/// The last thing this program does: start the one that took its place, which waits for this
-/// one to end.
-pub fn restart_if_wanted(dir: &Path) {
-    if with(|a| a.restart) {
-        let started = std::env::current_exe().and_then(|exe| update::start_new(&exe, dir));
-        if let Err(e) = started {
-            sys::alert(0, &format!("PerfectPix was updated, but could not be started again.\n\n{e}"));
-        }
     }
 }
 
@@ -1016,12 +987,22 @@ fn show_main(page: Page) {
         redraw(h);
         return window::show_front(h);
     }
-    let options = Options { size: (960, 760), min_size: (900, 500), kind: window::Kind::Framed, ..Options::default() };
-    let made = window::open(options, |_| Box::new(Host::new(MainView::new(page), current_theme)));
-    let Some(h) = made else { return };
+    if let Some(h) = open_main(Host::new(MainView::new(page), current_theme), None) {
+        window::show_front(h);
+    }
+}
+
+/// Creates the main window without showing it, in a place and style of its own if given.
+fn open_main(host: Host<MainView>, place: Option<(Rect, u32)>) -> Option<HWND> {
+    let mut options = Options { size: (960, 760), min_size: (900, 500), kind: window::Kind::Framed, ..Options::default() };
+    if let Some((r, style)) = place {
+        (options.pos, options.size, options.exact) = (Some((r.x, r.y)), (r.w, r.h), true);
+        options.style |= style;
+    }
+    let h = window::open(options, |_| Box::new(host))?;
     with(|a| a.main = h);
     dress(h);
-    window::show_front(h);
+    Some(h)
 }
 
 /// The icon of a framed window, and the glass behind it.

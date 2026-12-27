@@ -55,7 +55,9 @@ fn parse(args: impl Iterator<Item = String>, default_dir: PathBuf) -> Option<Arg
         match a.as_str() {
             "--background" => out.message = "background".into(),
             "--quit" => out.message = "quit".into(),
-            "--updated" => out.message = "updated".into(), // from the version before
+            // From the version before: up to 0.4.0 it ends first, later ones hand over.
+            "--updated" => out.message = "updated".into(),
+            "--take-over" => out.message = "take-over".into(),
             "--capture" => out.message = args.next().filter(|m| hotkey::Action::from_key(m).is_some())?,
             "--data" => out.dir = std::path::absolute(args.next()?).ok()?,
             _ => return None,
@@ -120,6 +122,10 @@ fn main() {
     let Some(args) = parse(std::env::args().skip(1), sys::app_data().join("PerfectPix")) else {
         return sys::alert(0, USAGE);
     };
+    if args.message == "take-over" {
+        report_crashes(&args.dir);
+        return app::handover::take_over(&args.dir);
+    }
     if !controller::claim(&args.dir, &args.message) || args.message == "quit" {
         return;
     }
@@ -130,13 +136,13 @@ fn main() {
     let ended = sys::guarded(|| {
         app::init(args.dir.clone());
         controller::request(&args.message);
+        app::post(app::Command::ReportRefused);
         controller::run(&args.dir);
     });
     if ended.is_none() {
         let report = REPORT.lock().ok().and_then(|mut r| r.take());
         let _ = report.map(JoinHandle::join);
     }
-    app::restart_if_wanted(&args.dir);
 }
 
 #[cfg(test)]
@@ -156,6 +162,7 @@ mod tests {
         assert_eq!(run(&["--capture", "region"]), Some(("region".into(), default)));
         assert_eq!(run(&["--data", "C:\\x", "--quit"]), Some(("quit".into(), "C:\\x".into())));
         assert_eq!(run(&["--data", "C:\\x", "--updated"]), Some(("updated".into(), "C:\\x".into())));
+        assert_eq!(run(&["--data", "C:\\x", "--take-over"]), Some(("take-over".into(), "C:\\x".into())));
         assert_eq!(run(&["--capture", "nonsense"]), None);
         assert_eq!(run(&["--capture"]), None);
         assert_eq!(run(&["whatever.png"]), None);

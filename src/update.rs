@@ -127,8 +127,8 @@ struct Answer {
     body: Vec<u8>,
 }
 
-/// Fetches one address, without following redirects.
-fn fetch(url: &str, most: usize) -> Result<Answer, String> {
+/// Fetches one address, without following redirects. Tells how much of a hundred is there.
+fn fetch(url: &str, most: usize, mut part_done: impl FnMut(u8)) -> Result<Answer, String> {
     const AUTOMATIC_PROXY: u32 = 4;
     const SECURE: u32 = 0x0080_0000;
     const SECURE_PROTOCOLS: u32 = 84;
@@ -170,6 +170,7 @@ fn fetch(url: &str, most: usize) -> Result<Answer, String> {
             return Err(TOO_LARGE.into());
         }
         let mut part = vec![0u8; 64 << 10];
+        let mut told = 0;
         loop {
             let mut n = 0;
             if WinHttpReadData(request.0, part.as_mut_ptr().cast(), part.len() as u32, &mut n) == 0 {
@@ -182,6 +183,11 @@ fn fetch(url: &str, most: usize) -> Result<Answer, String> {
                 return Err(TOO_LARGE.into());
             }
             out.body.extend_from_slice(&part[..n as usize]);
+            let done = out.length.map_or(0, |all| (out.body.len() * 100 / all.max(1)).min(100) as u8);
+            if done > told {
+                told = done;
+                part_done(done);
+            }
         }
     }
 }
@@ -201,7 +207,7 @@ fn latest(start: &str) -> Result<(Version, String), String> {
     let mut url = start.to_owned();
     for _ in 0..5 {
         // A page instead of a redirect is what a repository without releases has here.
-        let a = fetch(&url, 0).map_err(|e| if e == TOO_LARGE { NO_RELEASE.into() } else { e })?;
+        let a = fetch(&url, 0, |_| ()).map_err(|e| if e == TOO_LARGE { NO_RELEASE.into() } else { e })?;
         let to = match (a.status, a.location) {
             (300..=399, Some(to)) => follow(&url, &to).ok_or("GitHub gave an unusable answer.")?,
             (404, _) => return Err(NO_RELEASE.into()),
@@ -216,10 +222,10 @@ fn latest(start: &str) -> Result<(Version, String), String> {
     Err(NO_RELEASE.into())
 }
 
-fn download(start: &str) -> Result<Vec<u8>, String> {
+fn download(start: &str, mut part_done: impl FnMut(u8)) -> Result<Vec<u8>, String> {
     let mut url = start.to_owned();
     for _ in 0..5 {
-        let a = fetch(&url, MOST_BYTES)?;
+        let a = fetch(&url, MOST_BYTES, &mut part_done)?;
         match (a.status, a.location) {
             (200, _) if a.length != Some(a.body.len()) => return Err("The download was cut short.".into()),
             (200, _) if !is_program(&a.body) => return Err("The download is not a program.".into()),
@@ -329,9 +335,9 @@ pub enum Found {
     Stuck(Version, String),
 }
 
-/// Looks for a newer version and installs it. `loading` hears about the version before the
-/// download, and `hold` gives something to keep while files change places.
-pub fn run<H>(exe: &Path, loading: impl Fn(Version), hold: impl Fn() -> H) -> Result<Found, String> {
+/// Looks for a newer version and installs it. `loading` hears about the version and how much of
+/// a hundred is there, and `hold` gives something to keep while files change places.
+pub fn run<H>(exe: &Path, loading: impl Fn(Version, u8), hold: impl Fn() -> H) -> Result<Found, String> {
     run_from(LATEST, Version::current(), exe, loading, hold)
 }
 
@@ -339,19 +345,19 @@ fn run_from<H>(
     start: &str,
     current: Version,
     exe: &Path,
-    loading: impl Fn(Version),
+    loading: impl Fn(Version, u8),
     hold: impl Fn() -> H,
 ) -> Result<Found, String> {
     let (v, program) = latest(start)?;
     if v <= current {
         return Ok(Found::Current);
     }
-    loading(v);
+    loading(v, 0);
     // It may be in place already, put there by a copy that uses other settings.
     if runs(exe, v) {
         return Ok(Found::Installed(v));
     }
-    let data = download(&program)?;
+    let data = download(&program, |part| loading(v, part))?;
     let done = prepare(exe, &data, |p| runs(p, v)).and_then(|new| {
         let _held = hold();
         swap(exe, &new).map_err(|e| {
@@ -363,11 +369,6 @@ fn run_from<H>(
         Ok(()) => Found::Installed(v),
         Err(e) => Found::Stuck(v, e),
     })
-}
-
-/// Starts the program that is in place now. It waits for this one to end.
-pub fn start_new(exe: &Path, dir: &Path) -> std::io::Result<()> {
-    Command::new(exe).arg("--data").arg(dir).arg("--updated").spawn().map(|_| ())
 }
 
 /// What anyone can make of the addresses and versions that arrive.
@@ -474,14 +475,17 @@ mod tests {
         assert!(ask(vec![vec![]]).contains("GitHub"));
         // The address of the program is checked when it is fetched.
         let (_, evil) = latest(&format!("{}/x", server(vec![redirect("https://evil.com/releases/tag/v9.9.9")]))).unwrap();
-        assert!(download(&evil).unwrap_err().contains("not its own"));
+        assert!(download(&evil, |_| ()).unwrap_err().contains("not its own"));
     }
 
     #[test]
     fn only_a_whole_program_is_accepted() {
-        let get = |answers| download(&format!("{}/x", server(answers)));
+        let parts = std::cell::RefCell::new(Vec::new());
+        let get = |answers| download(&format!("{}/x", server(answers)), |p| parts.borrow_mut().push(p));
         let good = program(300_000);
         assert!(get(vec![redirect("/elsewhere?a=b"), file(&good, good.len())]).unwrap() == good);
+        assert_eq!(parts.borrow().last(), Some(&100));
+        assert!(parts.borrow().is_sorted_by(|a, b| a < b), "it never goes back");
         assert!(get(vec![file(&good[..200_000], good.len())]).is_err());
         assert!(get(vec![file(&good, MOST_BYTES + 1)]).unwrap_err().contains("too large"));
         assert!(get(vec![file(b"<html>Sorry</html>", 18)]).unwrap_err().contains("not a program"));
@@ -490,7 +494,7 @@ mod tests {
         assert!(get(vec![unknown]).unwrap_err().contains("cut short"));
         assert!(get(vec![redirect("https://evil.com/PerfectPix.exe")]).unwrap_err().contains("not its own"));
         assert!(get(vec![redirect("/x"); 9]).unwrap_err().contains("unusable"));
-        assert!(download("http://127.0.0.1:1/x").unwrap_err().contains("cannot be reached"));
+        assert!(download("http://127.0.0.1:1/x", |_| ()).unwrap_err().contains("cannot be reached"));
     }
 
     /// The whole way, with the finished program that `PERFECTPIX_PROGRAM` names: found,
@@ -506,7 +510,7 @@ mod tests {
             std::fs::write(&exe, b"the old one").unwrap();
             let at = server(vec![redirect(&format!("/me/it/releases/tag/v{tag}")), redirect("/files/1"), file(body, body.len())]);
             let loading = std::cell::Cell::new(None);
-            let r = run_from(&format!("{at}/x"), Version(0, 0, 1), &exe, |v| loading.set(Some(v)), || ());
+            let r = run_from(&format!("{at}/x"), Version(0, 0, 1), &exe, |v, _| loading.set(Some(v)), || ());
             assert_eq!(loading.get(), (tag > Version(0, 0, 1)).then_some(tag));
             (r, std::fs::read(&exe).unwrap())
         };

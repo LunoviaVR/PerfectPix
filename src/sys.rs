@@ -487,6 +487,16 @@ pub fn glass_frame(h: HWND, dark: bool, clear: bool) -> bool {
     set_dwm(h, DWMWA_SYSTEMBACKDROP_TYPE, if clear { ACRYLIC } else { NONE }) && extended
 }
 
+/// Makes a window disappear from the screen at once, or appear, while it stays what it is.
+pub fn cloak(h: HWND, on: bool) {
+    set_dwm(h, DWMWA_CLOAK, on as u32);
+}
+
+/// Whether a window may fade and grow when it appears.
+pub fn may_animate(h: HWND, may: bool) {
+    set_dwm(h, DWMWA_TRANSITIONS_FORCEDISABLED, !may as u32);
+}
+
 /// Whether the person lets windows be see-through, in the Windows settings.
 pub fn transparency_on() -> bool {
     read_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency") != Some(0)
